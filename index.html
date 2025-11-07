@@ -1,0 +1,1042 @@
+<!-- Chosen Palette: Warm Neutral (Tailwind Slate/Stone com Acento Azul) -->
+<!-- Application Structure Plan: A SPA (Single-Page Application) com duas abas principais: 'Pautas' e 'Admin', conforme solicitado no 'Visão Geral do Sistema' (Seção 3). A navegação interna em cada aba (ex: 'Calendário' vs 'Lista', 'Funcionários' vs 'Cargos') é gerenciada por um estado de UI que renderiza dinamicamente o conteúdo. O lançamento e a edição de dados (Atividades, Funcionários, Cargos) são feitos via modais, centralizando a entrada de dados (Seção 5.2). A reatividade em tempo real (Seção 6) é a espinha dorsal, alcançada com 'onSnapshot' do Firestore, que atualiza a UI automaticamente após qualquer mudança no banco de dados. Esta estrutura implementa diretamente os fluxos de trabalho descritos no prompt, priorizando a usabilidade e a sincronização de dados. -->
+<!-- Visualization & Content Choices:
+- Report Info: 5.1 (Gerenciamento de Funcionários) -> Goal: Organizar, Editar -> Viz/Presentation: Tabela HTML -> Interaction: Botões de 'Editar', 'Excluir' e 'Adicionar Novo' que abrem um modal de formulário. -> Justification: Interface CRUD padrão para gerenciamento de dados mestre. -> Library/Method: JS (DOM) + Firestore.
+- Report Info: 5.1 (Gerenciamento de Cargos) -> Goal: Organizar, Editar -> Viz/Presentation: Tabela HTML -> Interaction: Botões de 'Editar', 'Excluir' e 'Adicionar Novo' que abrem um modal de formulário. -> Justification: Interface CRUD padrão. -> Library/Method: JS (DOM) + Firestore.
+- Report Info: 5.3 (Pauta Mensal - Calendário) -> Goal: Organizar, Visualizar (Mudança) -> Viz/Presentation: Grade HTML (7 colunas) gerada dinamicamente. -> Interaction: Botões 'Mês Anterior'/'Próximo Mês'. Clicar em uma atividade abre o modal de edição. -> Justification: Implementa a visão de 'calendário' (Aba 1) para visualização mensal. -> Library/Method: JS (DOM).
+- Report Info: 5.3 (Lista Geral - Visão Planilha) -> Goal: Organizar, Comparar -> Viz/Presentation: Tabela HTML -> Interaction: Botões de 'Editar', 'Excluir' por linha (abre modal). Filtros globais (Seção 5.3) aplicam-se. -> Justification: Implementa a 'visão planilha' (Aba 4) para detalhes. -> Library/Method: JS (DOM).
+- Report Info: 5.2 (Lançamento de Atividades) -> Goal: Informar (Input) -> Viz/Presentation: Modal com Formulário -> Interaction: Preenchimento de campos (dropdowns para funcionário/cargo são popuados pelo Firestore), 'Salvar'. -> Justification: Ponto central de entrada de dados (Seção 5.2). -> Library/Method: HTML (Form) + Firestore.
+-->
+<!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SGAP - Sistema de Gestão de Atividades e Pautas</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import {
+            getAuth,
+            signInAnonymously,
+            signInWithCustomToken,
+            onAuthStateChanged
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import {
+            getFirestore,
+            doc,
+            getDoc,
+            addDoc,
+            setDoc,
+            updateDoc,
+            deleteDoc,
+            onSnapshot,
+            collection,
+            query,
+            where,
+            getDocs
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Configuração ---
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { apiKey: "DEFAULT_FALLBACK_KEY", authDomain: "DEFAULT.firebaseapp.com", projectId: "DEFAULT_PROJECT_ID" };
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'sgap-default-app';
+        
+        let db, auth, userId;
+        let app;
+
+        // --- Collections ---
+        let cargosCollection, funcionariosCollection, atividadesCollection, clientesCollection;
+        const cargosPath = `/artifacts/${appId}/public/data/cargos`;
+        const funcionariosPath = `/artifacts/${appId}/public/data/funcionarios`;
+        const atividadesPath = `/artifacts/${appId}/public/data/atividades`;
+        const clientesPath = `/artifacts/${appId}/public/data/clientes`;
+
+        // --- Estado Global da Aplicação ---
+        const state = {
+            cargos: [],
+            funcionarios: [],
+            atividades: [],
+            clientes: [],
+            currentMainView: 'pautas', // 'pautas' ou 'admin'
+            currentPautasView: 'calendario', // 'calendario' ou 'lista'
+            currentAdminView: 'funcionarios', // 'funcionarios' ou 'cargos' ou 'clientes'
+            currentDate: new Date(),
+            editingId: null,
+            editingCollection: null,
+            filterPeriodo: 'mes', // 'mes', 'semana', 'hoje'
+            filterFuncionario: 'todos',
+            filterCargo: 'todos',
+            filterCliente: 'todos',
+            isAuthReady: false,
+        };
+
+        // --- DOM Elements ---
+        const dom = {};
+
+        // --- Inicialização ---
+        document.addEventListener('DOMContentLoaded', () => {
+            cacheDOMElements();
+            setupUIEventListeners();
+            initFirebase();
+        });
+
+        function cacheDOMElements() {
+            dom.mainViewPautas = document.getElementById('main-view-pautas');
+            dom.mainViewAdmin = document.getElementById('main-view-admin');
+            dom.tabPautas = document.getElementById('tab-pautas');
+            dom.tabAdmin = document.getElementById('tab-admin');
+            dom.pautasContent = document.getElementById('pautas-content');
+            dom.adminContent = document.getElementById('admin-content');
+            dom.pautasNav = document.getElementById('pautas-nav');
+            dom.adminNav = document.getElementById('admin-nav');
+            dom.btnLancarAtividade = document.getElementById('btn-lancar-atividade');
+            
+            // Modals
+            dom.modal = document.getElementById('modal');
+            dom.modalTitle = document.getElementById('modal-title');
+            dom.modalContent = document.getElementById('modal-content');
+            dom.modalLoading = document.getElementById('modal-loading');
+            dom.btnModalClose = document.getElementById('btn-modal-close');
+            dom.btnModalCancel = document.getElementById('btn-modal-cancel');
+            dom.btnModalSave = document.getElementById('btn-modal-save');
+            
+            dom.confirmDeleteModal = document.getElementById('confirm-delete-modal');
+            dom.btnConfirmDelete = document.getElementById('btn-confirm-delete');
+            dom.btnCancelDelete = document.getElementById('btn-cancel-delete');
+
+            dom.toast = document.getElementById('toast');
+            dom.toastMessage = document.getElementById('toast-message');
+
+            dom.userIdDisplay = document.getElementById('user-id-display');
+            
+            // Filtros
+            dom.filterPeriodo = document.getElementById('filter-periodo');
+            dom.filterFuncionario = document.getElementById('filter-funcionario');
+            dom.filterCargo = document.getElementById('filter-cargo');
+            dom.filterCliente = document.getElementById('filter-cliente');
+            
+            // Theme
+            dom.themeSwitcher = document.getElementById('theme-switcher');
+        }
+
+        async function initFirebase() {
+            try {
+                setLogLevel('Debug');
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                cargosCollection = collection(db, cargosPath);
+                funcionariosCollection = collection(db, funcionariosPath);
+                atividadesCollection = collection(db, atividadesPath);
+                clientesCollection = collection(db, clientesPath);
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        dom.userIdDisplay.textContent = `Seu ID de Usuário (para testes): ${userId}`;
+                        state.isAuthReady = true;
+                        setupFirestoreListeners();
+                        render();
+                    } else {
+                        if (typeof __initial_auth_token !== 'undefined') {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    }
+                });
+            } catch (error) {
+                console.error("Erro ao inicializar Firebase:", error);
+                showToast("Erro ao conectar com o banco de dados.", 'error');
+            }
+        }
+
+        function setupFirestoreListeners() {
+            if (!state.isAuthReady) return;
+
+            onSnapshot(query(cargosCollection), (snapshot) => {
+                state.cargos = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                render();
+            }, (error) => console.error("Erro ao ouvir 'cargos':", error));
+
+            onSnapshot(query(funcionariosCollection), (snapshot) => {
+                state.funcionarios = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                render();
+            }, (error) => console.error("Erro ao ouvir 'funcionarios':", error));
+
+            onSnapshot(query(atividadesCollection), (snapshot) => {
+                state.atividades = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                render();
+            }, (error) => console.error("Erro ao ouvir 'atividades':", error));
+            
+            onSnapshot(query(clientesCollection), (snapshot) => {
+                state.clientes = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                render();
+            }, (error) => console.error("Erro ao ouvir 'clientes':", error));
+        }
+
+        // --- Event Handlers ---
+        function setupUIEventListeners() {
+            // Navegação Principal
+            dom.tabPautas.addEventListener('click', () => switchMainView('pautas'));
+            dom.tabAdmin.addEventListener('click', () => switchMainView('admin'));
+
+            // Navegação Secundária (Delegação)
+            dom.pautasNav.addEventListener('click', (e) => {
+                const btn = e.target.closest('button[data-view]');
+                if (btn) switchPautasView(btn.dataset.view);
+            });
+            dom.adminNav.addEventListener('click', (e) => {
+                const btn = e.target.closest('button[data-view]');
+                if (btn) switchAdminView(btn.dataset.view);
+            });
+
+            // Ações (Delegação)
+            dom.btnLancarAtividade.addEventListener('click', () => openModal('atividade'));
+            
+            dom.adminContent.addEventListener('click', handleAdminContentClick);
+            dom.pautasContent.addEventListener('click', handlePautasContentClick);
+
+            // Filtros
+            dom.filterPeriodo.addEventListener('change', handleFilterChange);
+            dom.filterFuncionario.addEventListener('change', handleFilterChange);
+            dom.filterCargo.addEventListener('change', handleFilterChange);
+            dom.filterCliente.addEventListener('change', handleFilterChange);
+
+            // Modals
+            dom.btnModalClose.addEventListener('click', closeModal);
+            dom.btnModalCancel.addEventListener('click', closeModal);
+            dom.btnModalSave.addEventListener('click', handleModalSave);
+
+            dom.btnCancelDelete.addEventListener('click', () => dom.confirmDeleteModal.classList.add('hidden'));
+            dom.btnConfirmDelete.addEventListener('click', handleConfirmDelete);
+            
+            // Theme Switcher
+            dom.themeSwitcher.addEventListener('click', handleThemeChange);
+        }
+
+        function handleAdminContentClick(e) {
+            const btn = e.target.closest('button');
+            if (!btn) return;
+            
+            const action = btn.dataset.action;
+            const id = btn.dataset.id;
+            
+            if (action === 'add') {
+                openModal(state.currentAdminView);
+            } else if (action === 'edit') {
+                openModal(state.currentAdminView, id);
+            } else if (action === 'delete') {
+                openDeleteModal(id, state.currentAdminView);
+            }
+        }
+        
+        function handlePautasContentClick(e) {
+            const btn = e.target.closest('button, [data-action]');
+            if (!btn) return;
+            
+            const action = btn.dataset.action;
+            const id = btn.dataset.id;
+            
+            if (action === 'edit') {
+                openModal('atividade', id);
+            } else if (action === 'delete') {
+                openDeleteModal(id, 'atividade');
+            } else if (action === 'prev-month') {
+                state.currentDate.setMonth(state.currentDate.getMonth() - 1);
+                renderPautas();
+            } else if (action === 'next-month') {
+                state.currentDate.setMonth(state.currentDate.getMonth() + 1);
+                renderPautas();
+            } else if (action === 'today') {
+                state.currentDate = new Date();
+                renderPautas();
+            }
+        }
+        
+        function handleFilterChange(e) {
+            const id = e.target.id;
+            const value = e.target.value;
+            
+            if (id === 'filter-periodo') state.filterPeriodo = value;
+            if (id === 'filter-funcionario') state.filterFuncionario = value;
+            if (id === 'filter-cargo') state.filterCargo = value;
+            if (id === 'filter-cliente') state.filterCliente = value;
+            
+            renderPautas();
+        }
+        
+        function handleThemeChange(e) {
+            const btn = e.target.closest('button[data-theme]');
+            if (!btn) return;
+            
+            const theme = btn.dataset.theme;
+            
+            // Remove todas as classes de tema do root
+            document.documentElement.classList.remove('theme-solar', 'theme-laranja');
+            
+            if (theme === 'solar') {
+                document.documentElement.classList.add('theme-solar');
+            } else if (theme === 'laranja') {
+                document.documentElement.classList.add('theme-laranja');
+            }
+            // 'sereno' (azul) é o padrão (sem classe)
+            
+            // Atualiza o indicador ativo
+            Array.from(dom.themeSwitcher.children).forEach(child => {
+                child.classList.remove('ring-2', 'ring-offset-2', 'ring-[var(--color-accent)]');
+            });
+            btn.classList.add('ring-2', 'ring-offset-2', 'ring-[var(--color-accent)]');
+        }
+
+        // --- Troca de Views ---
+        function switchMainView(view) {
+            state.currentMainView = view;
+            dom.tabPautas.classList.toggle('tab-btn-active', view === 'pautas');
+            dom.tabPautas.classList.toggle('tab-btn-inactive', view !== 'pautas');
+            
+            dom.tabAdmin.classList.toggle('tab-btn-active', view === 'admin');
+            dom.tabAdmin.classList.toggle('tab-btn-inactive', view !== 'admin');
+            
+            dom.mainViewPautas.classList.toggle('hidden', view !== 'pautas');
+            dom.mainViewAdmin.classList.toggle('hidden', view !== 'admin');
+            
+            render();
+        }
+
+        function switchPautasView(view) {
+            state.currentPautasView = view;
+            Array.from(dom.pautasNav.children).forEach(btn => {
+                btn.classList.toggle('sub-nav-btn-active', btn.dataset.view === view);
+            });
+            renderPautas();
+        }
+
+        function switchAdminView(view) {
+            state.currentAdminView = view;
+            Array.from(dom.adminNav.children).forEach(btn => {
+                btn.classList.toggle('sub-nav-btn-active', btn.dataset.view === view);
+            });
+            renderAdmin();
+        }
+
+        // --- Renderização Principal ---
+        function render() {
+            if (!state.isAuthReady) return;
+
+            renderFiltros();
+
+            if (state.currentMainView === 'pautas') {
+                renderPautas();
+            } else if (state.currentMainView === 'admin') {
+                renderAdmin();
+            }
+        }
+
+        function renderPautas() {
+            if (state.currentPautasView === 'calendario') {
+                renderCalendario();
+            } else if (state.currentPautasView === 'lista') {
+                renderLista();
+            }
+        }
+        
+        function renderFiltros() {
+            // Guardar valores selecionados
+            const selFunc = dom.filterFuncionario.value;
+            const selCargo = dom.filterCargo.value;
+            const selCliente = dom.filterCliente.value;
+            
+            // Popular Funcionários
+            let funcOptions = '<option value="todos">Todos Funcionários</option>';
+            state.funcionarios.forEach(f => {
+                funcOptions += `<option value="${f.id}">${f.nome}</option>`;
+            });
+            dom.filterFuncionario.innerHTML = funcOptions;
+            
+            // Popular Cargos
+            let cargoOptions = '<option value="todos">Todos Cargos</option>';
+            state.cargos.forEach(c => {
+                cargoOptions += `<option value="${c.id}">${c.nome}</option>`;
+            });
+            dom.filterCargo.innerHTML = cargoOptions;
+            
+            // Popular Clientes
+            let clienteOptions = '<option value="todos">Todos Clientes</option>';
+            state.clientes.forEach(c => {
+                clienteOptions += `<option value="${c.id}">${c.nome}</option>`;
+            });
+            dom.filterCliente.innerHTML = clienteOptions;
+            
+            // Restaurar seleção
+            dom.filterFuncionario.value = selFunc;
+            dom.filterCargo.value = selCargo;
+            dom.filterCliente.value = selCliente;
+        }
+
+        function getFilteredAtividades() {
+            let agora = new Date(); 
+            let atividadesFiltradas = state.atividades;
+        
+            // 1. Filtro de Período
+            if (state.filterPeriodo === 'hoje') {
+                const hojeStr = agora.toISOString().split('T')[0];
+                atividadesFiltradas = atividadesFiltradas.filter(at => {
+                    if (!at.data) return false;
+                    return at.data === hojeStr;
+                });
+            } else if (state.filterPeriodo === 'semana') {
+                const hoje = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate());
+                const diaDaSemana = hoje.getDay(); // 0 (Dom) - 6 (Sab)
+                
+                const inicioSemana = new Date(hoje.getTime());
+                inicioSemana.setDate(hoje.getDate() - diaDaSemana);
+                inicioSemana.setHours(0, 0, 0, 0);
+
+                const fimSemana = new Date(inicioSemana.getTime());
+                fimSemana.setDate(inicioSemana.getDate() + 6);
+                fimSemana.setHours(23, 59, 59, 999);
+
+                atividadesFiltradas = atividadesFiltradas.filter(at => {
+                    if (!at.data) return false;
+                    const dataAt = new Date(at.data + 'T12:00:00'); // Trata como local
+                    return dataAt >= inicioSemana && dataAt <= fimSemana;
+                });
+            } else if (state.filterPeriodo === 'mes') {
+                const mesAtual = agora.getMonth();
+                const anoAtual = agora.getFullYear();
+                atividadesFiltradas = atividadesFiltradas.filter(at => {
+                    if (!at.data) return false;
+                    const dataAt = new Date(at.data + 'T12:00:00');
+                    return dataAt.getMonth() === mesAtual && dataAt.getFullYear() === anoAtual;
+                });
+            }
+
+            // 2. Filtro de Cargo (Indireto)
+            if (state.filterCargo !== 'todos') {
+                let funcionariosFiltradosPorCargo = [];
+                funcionariosFiltradosPorCargo = state.funcionarios
+                    .filter(f => f.cargoId === state.filterCargo)
+                    .map(f => f.id);
+                    
+                atividadesFiltradas = atividadesFiltradas.filter(at => 
+                    funcionariosFiltradosPorCargo.includes(at.funcionarioId)
+                );
+            }
+            
+            // 3. Filtro de Funcionário (Direto)
+            if (state.filterFuncionario !== 'todos') {
+                atividadesFiltradas = atividadesFiltradas.filter(at => 
+                    at.funcionarioId === state.filterFuncionario
+                );
+            }
+            
+            // 4. Filtro de Cliente (Direto)
+            if (state.filterCliente !== 'todos') {
+                atividadesFiltradas = atividadesFiltradas.filter(at => 
+                    at.clienteId === state.filterCliente
+                );
+            }
+            
+            return atividadesFiltradas;
+        }
+
+        function renderCalendario() {
+            const month = state.currentDate.getMonth();
+            const year = state.currentDate.getFullYear();
+            const firstDay = new Date(year, month, 1).getDay();
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            
+            const monthName = state.currentDate.toLocaleString('pt-BR', { month: 'long', year: 'numeric' });
+            
+            const atividades = getFilteredAtividades();
+            const diasSemana = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab'];
+            
+            let html = `<div class="p-4 bg-white rounded-lg shadow">`;
+            html += `<div class="flex justify-between items-center mb-4">
+                <button data-action="prev-month" class="px-3 py-1 bg-[var(--color-accent)] text-[var(--color-accent-text)] rounded-md hover:bg-[var(--color-accent-dark)]">◀ Mês</button>
+                <button data-action="today" class="px-3 py-1 bg-[var(--color-accent-light)] text-[var(--color-accent-dark)] rounded-md hover:bg-[var(--color-accent-light-hover)]">Hoje</button>
+                <h2 class="text-xl font-semibold capitalize">${monthName}</h2>
+                <button data-action="next-month" class="px-3 py-1 bg-[var(--color-accent)] text-[var(--color-accent-text)] rounded-md hover:bg-[var(--color-accent-dark)]">Mês ▶</button>
+            </div>`;
+            
+            html += `<div class="grid grid-cols-7 gap-1 text-center font-bold">`;
+            diasSemana.forEach(dia => html += `<div class="p-2 bg-[var(--color-bg-alt)] rounded-md text-sm text-[var(--color-text-secondary)]">${dia}</div>`);
+            html += `</div>`;
+            
+            html += `<div class="grid grid-cols-7 gap-1 mt-1">`;
+            
+            // Dias em branco
+            for (let i = 0; i < firstDay; i++) {
+                html += `<div class="border rounded-md bg-stone-50 min-h-[100px]"></div>`;
+            }
+            
+            // Dias do mês
+            for (let day = 1; day <= daysInMonth; day++) {
+                const diaAtual = new Date(year, month, day);
+                const hoje = new Date();
+                const isHoje = diaAtual.toDateString() === hoje.toDateString();
+                
+                // Filtra atividades *deste dia* a partir das atividades *já filtradas*
+                const atividadesDoDia = atividades.filter(at => {
+                    const dataAt = new Date(at.data + 'T12:00:00'); // Tratar data como local
+                    return dataAt.getDate() === day && dataAt.getMonth() === month && dataAt.getFullYear() === year;
+                });
+                
+                html += `<div class="${isHoje ? 'bg-[var(--color-accent-light)]' : 'bg-white'} border rounded-md min-h-[120px] p-1.5 flex flex-col">`;
+                html += `<span class="font-semibold ${isHoje ? 'text-[var(--color-accent-dark)]' : 'text-[var(--color-text-primary)]'}">${day}</span>`;
+                html += `<div class="flex-grow overflow-y-auto space-y-0.5 mt-1">`;
+                
+                atividadesDoDia.forEach(at => {
+                    const func = state.funcionarios.find(f => f.id === at.funcionarioId);
+                    const cliente = state.clientes.find(c => c.id === at.clienteId);
+                    
+                    html += `
+                        <div class="p-1.5 bg-[var(--color-accent-light)] text-[var(--color-accent-dark)] rounded-md text-xs cursor-pointer hover:bg-[var(--color-accent-light-hover)]"
+                             data-action="edit" data-id="${at.id}">
+                            <strong class="block truncate">${at.titulo}</strong>
+                            <span class="block text-[var(--color-accent-dark)] opacity-80 truncate">${func ? func.nome : '...'}</span>
+                            <span class="block text-gray-500 truncate">${cliente ? cliente.nome : 'Sem Cliente'}</span>
+                        </div>`;
+                });
+                
+                html += `</div></div>`;
+            }
+            html += `</div></div>`;
+            
+            dom.pautasContent.innerHTML = html;
+        }
+
+        function renderLista() {
+            const atividades = getFilteredAtividades();
+            let html = `<div class="overflow-x-auto bg-white rounded-lg shadow">
+                <table class="min-w-full divide-y divide-stone-200">
+                    <thead class="bg-[var(--color-bg-alt)]">
+                        <tr>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Data</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Atividade</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Funcionário</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Cargo</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Cliente</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Status</th>
+                            <th class="px-6 py-3 text-right text-xs font-medium text-[var(--color-text-secondary)] uppercase">Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody class="bg-white divide-y divide-stone-200">`;
+            
+            if (atividades.length === 0) {
+                html += `<tr><td colspan="7" class="px-6 py-4 text-center text-stone-500">Nenhuma atividade encontrada para os filtros selecionados.</td></tr>`;
+            }
+
+            // Ordenar por data (opcional, mas bom)
+            atividades.sort((a, b) => new Date(a.data) - new Date(b.data));
+
+            atividades.forEach(at => {
+                const func = state.funcionarios.find(f => f.id === at.funcionarioId);
+                const cargo = state.cargos.find(c => c.id === func?.cargoId);
+                const cliente = state.clientes.find(c => c.id === at.clienteId);
+                
+                html += `
+                    <tr>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${new Date(at.data + 'T12:00:00').toLocaleDateString('pt-BR')}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-stone-900">${at.titulo}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${func ? func.nome : 'N/A'}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${cargo ? cargo.nome : 'N/A'}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${cliente ? cliente.nome : 'N/A'}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${at.status || 'Pendente'}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
+                            <button data-action="edit" data-id="${at.id}" class="text-[var(--color-accent-dark)] hover:text-[var(--color-accent-darker)]">✏️ Editar</button>
+                            <button data-action="delete" data-id="${at.id}" class="text-red-600 hover:text-red-900">🗑️ Excluir</button>
+                        </td>
+                    </tr>`;
+            });
+
+            html += `</tbody></table></div>`;
+            dom.pautasContent.innerHTML = html;
+        }
+
+        function renderAdmin() {
+            if (state.currentAdminView === 'funcionarios') {
+                renderAdminFuncionarios();
+            } else if (state.currentAdminView === 'cargos') {
+                renderAdminCargos();
+            } else if (state.currentAdminView === 'clientes') {
+                renderAdminClientes();
+            }
+        }
+
+        function renderAdminFuncionarios() {
+            let html = `<div class="flex justify-end mb-4">
+                <button data-action="add" class="px-4 py-2 bg-[var(--color-accent)] text-[var(--color-accent-text)] rounded-md hover:bg-[var(--color-accent-dark)]">✚ Adicionar Funcionário</button>
+            </div>`;
+            
+            html += `<div class="overflow-x-auto bg-white rounded-lg shadow">
+                <table class="min-w-full divide-y divide-stone-200">
+                    <thead class="bg-[var(--color-bg-alt)]">
+                        <tr>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Nome</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Email</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Cargo</th>
+                            <th class="px-6 py-3 text-right text-xs font-medium text-[var(--color-text-secondary)] uppercase">Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody class="bg-white divide-y divide-stone-200">`;
+
+            if (state.funcionarios.length === 0) {
+                html += `<tr><td colspan="4" class="px-6 py-4 text-center text-stone-500">Nenhum funcionário cadastrado.</td></tr>`;
+            }
+
+            state.funcionarios.forEach(func => {
+                const cargo = state.cargos.find(c => c.id === func.cargoId);
+                html += `
+                    <tr>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-stone-900">${func.nome}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${func.email}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-stone-700">${cargo ? cargo.nome : 'Sem cargo'}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
+                            <button data-action="edit" data-id="${func.id}" class="text-[var(--color-accent-dark)] hover:text-[var(--color-accent-darker)]">✏️ Editar</button>
+                            <button data-action="delete" data-id="${func.id}" class="text-red-600 hover:text-red-900">🗑️ Excluir</button>
+                        </td>
+                    </tr>`;
+            });
+
+            html += `</tbody></table></div>`;
+            dom.adminContent.innerHTML = html;
+        }
+
+        function renderAdminCargos() {
+            let html = `<div class="flex justify-end mb-4">
+                <button data-action="add" class="px-4 py-2 bg-[var(--color-accent)] text-[var(--color-accent-text)] rounded-md hover:bg-[var(--color-accent-dark)]">✚ Adicionar Cargo</button>
+            </div>`;
+            
+            html += `<div class="overflow-x-auto bg-white rounded-lg shadow">
+                <table class="min-w-full divide-y divide-stone-200">
+                    <thead class="bg-[var(--color-bg-alt)]">
+                        <tr>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Nome do Cargo</th>
+                            <th class="px-6 py-3 text-right text-xs font-medium text-[var(--color-text-secondary)] uppercase">Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody class="bg-white divide-y divide-stone-200">`;
+
+            if (state.cargos.length === 0) {
+                html += `<tr><td colspan="2" class="px-6 py-4 text-center text-stone-500">Nenhum cargo cadastrado.</td></tr>`;
+            }
+
+            state.cargos.forEach(cargo => {
+                html += `
+                    <tr>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-stone-900">${cargo.nome}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
+                            <button data-action="edit" data-id="${cargo.id}" class="text-[var(--color-accent-dark)] hover:text-[var(--color-accent-darker)]">✏️ Editar</button>
+                            <button data-action="delete" data-id="${cargo.id}" class="text-red-600 hover:text-red-900">🗑️ Excluir</button>
+                        </td>
+                    </tr>`;
+            });
+
+            html += `</tbody></table></div>`;
+            dom.adminContent.innerHTML = html;
+        }
+        
+        function renderAdminClientes() {
+            let html = `<div class="flex justify-end mb-4">
+                <button data-action="add" class="px-4 py-2 bg-[var(--color-accent)] text-[var(--color-accent-text)] rounded-md hover:bg-[var(--color-accent-dark)]">✚ Adicionar Cliente</button>
+            </div>`;
+            
+            html += `<div class="overflow-x-auto bg-white rounded-lg shadow">
+                <table class="min-w-full divide-y divide-stone-200">
+                    <thead class="bg-[var(--color-bg-alt)]">
+                        <tr>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-[var(--color-text-secondary)] uppercase">Nome do Cliente</th>
+                            <th class="px-6 py-3 text-right text-xs font-medium text-[var(--color-text-secondary)] uppercase">Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody class="bg-white divide-y divide-stone-200">`;
+
+            if (state.clientes.length === 0) {
+                html += `<tr><td colspan="2" class="px-6 py-4 text-center text-stone-500">Nenhum cliente cadastrado.</td></tr>`;
+            }
+
+            state.clientes.forEach(cliente => {
+                html += `
+                    <tr>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-stone-900">${cliente.nome}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
+                            <button data-action="edit" data-id="${cliente.id}" class="text-[var(--color-accent-dark)] hover:text-[var(--color-accent-darker)]">✏️ Editar</button>
+                            <button data-action="delete" data-id="${cliente.id}" class="text-red-600 hover:text-red-900">🗑️ Excluir</button>
+                        </td>
+                    </tr>`;
+            });
+
+            html += `</tbody></table></div>`;
+            dom.adminContent.innerHTML = html;
+        }
+
+        // --- Modals ---
+        function openModal(type, id = null) {
+            state.editingId = id;
+            state.editingCollection = type;
+            dom.modalLoading.classList.remove('hidden');
+            dom.modalContent.innerHTML = '';
+            
+            let title = '';
+            let html = '';
+
+            if (type === 'atividade') {
+                title = id ? 'Editar Atividade' : 'Lançar Atividade';
+                const at = id ? state.atividades.find(a => a.id === id) : {};
+                const funcOptions = state.funcionarios.map(f => `<option value="${f.id}" ${at?.funcionarioId === f.id ? 'selected' : ''}>${f.nome}</option>`).join('');
+                const clienteOptions = state.clientes.map(c => `<option value="${c.id}" ${at?.clienteId === c.id ? 'selected' : ''}>${c.nome}</option>`).join('');
+                const statusOptions = ['Pendente', 'Em Andamento', 'Concluído', 'Bloqueado']
+                    .map(s => `<option value="${s}" ${at?.status === s ? 'selected' : ''}>${s}</option>`).join('');
+
+                html = `
+                    <form id="modal-form">
+                        <div class="mb-4">
+                            <label for="titulo" class="block text-sm font-medium text-stone-700">Título da Atividade</label>
+                            <input type="text" id="titulo" name="titulo" value="${at.titulo || ''}" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                        </div>
+                        <div class="mb-4">
+                            <label for="data" class="block text-sm font-medium text-stone-700">Data</label>
+                            <input type="date" id="data" name="data" value="${at.data || new Date().toISOString().split('T')[0]}" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                        </div>
+                        <div class="mb-4">
+                            <label for="clienteId" class="block text-sm font-medium text-stone-700">Cliente</label>
+                            <select id="clienteId" name="clienteId" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm">
+                                <option value="">Selecione...</option>
+                                ${clienteOptions}
+                            </select>
+                        </div>
+                        <div class="mb-4">
+                            <label for="funcionarioId" class="block text-sm font-medium text-stone-700">Funcionário</label>
+                            <select id="funcionarioId" name="funcionarioId" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                                <option value="">Selecione...</option>
+                                ${funcOptions}
+                            </select>
+                        </div>
+                        <div class="mb-4">
+                            <label for="status" class="block text-sm font-medium text-stone-700">Status</label>
+                            <select id="status" name="status" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm">
+                                ${statusOptions}
+                            </select>
+                        </div>
+                        <div class="mb-4">
+                            <label for="observacoes" class="block text-sm font-medium text-stone-700">Descrição / Observações</label>
+                            <textarea id="observacoes" name="observacoes" rows="3" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm">${at.observacoes || ''}</textarea>
+                        </div>
+                    </form>`;
+            } 
+            else if (type === 'funcionarios') {
+                title = id ? 'Editar Funcionário' : 'Adicionar Funcionário';
+                const func = id ? state.funcionarios.find(f => f.id === id) : {};
+                const cargoOptions = state.cargos.map(c => `<option value="${c.id}" ${func?.cargoId === c.id ? 'selected' : ''}>${c.nome}</option>`).join('');
+                
+                html = `
+                    <form id="modal-form">
+                        <div class="mb-4">
+                            <label for="nome" class="block text-sm font-medium text-stone-700">Nome Completo</label>
+                            <input type="text" id="nome" name="nome" value="${func.nome || ''}" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                        </div>
+                        <div class="mb-4">
+                            <label for="email" class="block text-sm font-medium text-stone-700">Email</label>
+                            <input type="email" id="email" name="email" value="${func.email || ''}" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                        </div>
+                        <div class="mb-4">
+                            <label for="cargoId" class="block text-sm font-medium text-stone-700">Cargo</label>
+                            <select id="cargoId" name="cargoId" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                                <option value="">Selecione...</option>
+                                ${cargoOptions}
+                            </select>
+                        </div>
+                    </form>`;
+            }
+            else if (type === 'cargos') {
+                title = id ? 'Editar Cargo' : 'Adicionar Cargo';
+                const cargo = id ? state.cargos.find(c => c.id === id) : {};
+                html = `
+                    <form id="modal-form">
+                        <div class="mb-4">
+                            <label for="nome" class="block text-sm font-medium text-stone-700">Nome do Cargo</label>
+                            <input type="text" id="nome" name="nome" value="${cargo.nome || ''}" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                        </div>
+                    </form>`;
+            }
+            else if (type === 'clientes') {
+                title = id ? 'Editar Cliente' : 'Adicionar Cliente';
+                const cliente = id ? state.clientes.find(c => c.id === id) : {};
+                html = `
+                    <form id="modal-form">
+                        <div class="mb-4">
+                            <label for="nome" class="block text-sm font-medium text-stone-700">Nome do Cliente</label>
+                            <input type="text" id="nome" name="nome" value="${cliente.nome || ''}" class="mt-1 block w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm" required>
+                        </div>
+                    </form>`;
+            }
+
+            dom.modalTitle.textContent = title;
+            dom.modalContent.innerHTML = html;
+            dom.modalLoading.classList.add('hidden');
+            dom.modal.classList.remove('hidden');
+        }
+
+        function closeModal() {
+            dom.modal.classList.add('hidden');
+            state.editingId = null;
+            state.editingCollection = null;
+        }
+
+        async function handleModalSave() {
+            const form = document.getElementById('modal-form');
+            if (!form.reportValidity()) return;
+
+            const formData = new FormData(form);
+            const data = Object.fromEntries(formData.entries());
+            
+            let collection;
+            if (state.editingCollection === 'atividade') collection = atividadesCollection;
+            if (state.editingCollection === 'funcionarios') collection = funcionariosCollection;
+            if (state.editingCollection === 'cargos') collection = cargosCollection;
+            if (state.editingCollection === 'clientes') collection = clientesCollection;
+
+            try {
+                if (state.editingId) {
+                    // Atualizar
+                    const docRef = doc(db, collection.path, state.editingId);
+                    await updateDoc(docRef, data);
+                    showToast('Item atualizado com sucesso!', 'success');
+                } else {
+                    // Adicionar
+                    await addDoc(collection, data);
+                    showToast('Item salvo com sucesso!', 'success');
+                }
+                closeModal();
+            } catch (error) {
+                console.error("Erro ao salvar:", error);
+                showToast(`Erro ao salvar: ${error.message}`, 'error');
+            }
+        }
+        
+        function openDeleteModal(id, collection) {
+            state.editingId = id;
+            state.editingCollection = collection;
+            dom.confirmDeleteModal.classList.remove('hidden');
+        }
+        
+        async function handleConfirmDelete() {
+            if (!state.editingId || !state.editingCollection) return;
+            
+            let collectionPath;
+            if (state.editingCollection === 'atividade') collectionPath = atividadesPath;
+            if (state.editingCollection === 'funcionarios') collectionPath = funcionariosPath;
+            if (state.editingCollection === 'cargos') collectionPath = cargosPath;
+            if (state.editingCollection === 'clientes') collectionPath = clientesPath;
+
+            try {
+                const docRef = doc(db, collectionPath, state.editingId);
+                await deleteDoc(docRef);
+                showToast('Item excluído com sucesso.', 'success');
+            } catch (error) {
+                console.error("Erro ao excluir:", error);
+                showToast(`Erro ao excluir: ${error.message}`, 'error');
+            } finally {
+                state.editingId = null;
+                state.editingCollection = null;
+                dom.confirmDeleteModal.classList.add('hidden');
+            }
+        }
+
+        // --- Utilitários ---
+        function showToast(message, type = 'success') {
+            dom.toastMessage.textContent = message;
+            dom.toast.classList.remove('hidden', 'bg-green-600', 'bg-red-600');
+            if (type === 'success') {
+                dom.toast.classList.add('bg-green-600');
+            } else {
+                dom.toast.classList.add('bg-red-600');
+            }
+            setTimeout(() => {
+                dom.toast.classList.add('hidden');
+            }, 3000);
+        }
+
+    </script>
+    <style>
+        :root {
+            --color-bg: #F8F8F8;
+            --color-bg-alt: #F1F1F1;
+            --color-card: #FFFFFF;
+            --color-text-primary: #1f2937;
+            --color-text-secondary: #4b5563;
+            
+            /* Tema Padrão (Azul Sereno) */
+            --color-accent: #648AAE;
+            --color-accent-dark: #4A698E;
+            --color-accent-darker: #3E5877;
+            --color-accent-light: #E0E8F0;
+            --color-accent-light-hover: #D0DDE8;
+            --color-accent-text: #FFFFFF;
+        }
+        
+        .theme-solar {
+            /* Amarelo Solar: #FFC82E */
+            --color-accent: #FFC82E;
+            --color-accent-dark: #E6B429;
+            --color-accent-darker: #CC9F24;
+            --color-accent-light: #FFF8E5;
+            --color-accent-light-hover: #FFF1CD;
+            --color-accent-text: #1f2937; /* Texto escuro para botões amarelos */
+        }
+        
+        .theme-laranja {
+            /* Laranja: #F97422 */
+            --color-accent: #F97422;
+            --color-accent-dark: #E0691E;
+            --color-accent-darker: #C75D1B;
+            --color-accent-light: #FFF0E7;
+            --color-accent-light-hover: #FFE8D9;
+            --color-accent-text: #FFFFFF;
+        }
+
+        .tab-btn { @apply px-4 py-2 font-medium rounded-t-md border-b-2 border-transparent transition-all; }
+        .tab-btn-active { @apply bg-[var(--color-accent)] text-[var(--color-accent-text)]; }
+        .tab-btn-inactive { @apply bg-white text-[var(--color-accent-dark)] hover:bg-[var(--color-bg-alt)]; }
+        
+        .sub-nav-btn { @apply px-3 py-1.5 text-sm font-medium text-[var(--color-text-secondary)] rounded-md hover:bg-[var(--color-bg-alt)]; }
+        .sub-nav-btn-active { @apply bg-[var(--color-accent-light)] text-[var(--color-accent-dark)] font-semibold; }
+        
+        .theme-swatch { @apply w-6 h-6 rounded-full border border-gray-300 cursor-pointer transition-all; }
+    </style>
+</head>
+<body class="bg-[var(--color-bg)] font-sans antialiased text-[var(--color-text-primary)]">
+
+    <!-- Header -->
+    <header class="bg-white shadow-md sticky top-0 z-20">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center py-3">
+                <h1 class="text-2xl font-bold text-[var(--color-accent-dark)]">
+                    <span class="text-[var(--color-text-primary)] font-normal">Gestão de</span> Pautas
+                </h1>
+                <div class="flex items-center space-x-4">
+                    <!-- Theme Switcher -->
+                    <div id="theme-switcher" class="flex items-center space-x-2">
+                        <span class="text-sm font-medium text-[var(--color-text-secondary)] hidden md:inline">Tema:</span>
+                        <button data-theme="sereno" class="theme-swatch bg-[#648AAE] ring-2 ring-offset-2 ring-[var(--color-accent)]" title="Tema Azul Sereno"></button>
+                        <button data-theme="solar" class="theme-swatch bg-[#FFC82E]" title="Tema Amarelo Solar"></button>
+                        <button data-theme="laranja" class="theme-swatch bg-[#F97422]" title="Tema Laranja"></button>
+                    </div>
+                    
+                    <button id="btn-lancar-atividade" class="px-4 py-2 bg-[var(--color-accent)] text-[var(--color-accent-text)] rounded-md shadow-sm hover:bg-[var(--color-accent-dark)] transition-colors text-sm font-medium">
+                        ✚ Lançar Atividade
+                    </button>
+                </div>
+            </div>
+            <nav class="flex space-x-1">
+                <button id="tab-pautas" class="tab-btn tab-btn-active">🗓️ Pautas</button>
+                <button id="tab-admin" class="tab-btn tab-btn-inactive">⚙️ Administrativo</button>
+            </nav>
+        </div>
+    </header>
+
+    <!-- Conteúdo Principal -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    
+        <!-- VIEW: PAUTAS -->
+        <div id="main-view-pautas">
+            <div class="bg-white p-3 rounded-lg shadow mb-4">
+                <h3 class="text-sm font-medium text-stone-600 mb-2">Filtros Globais</h3>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <select id="filter-periodo" class="w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm text-sm">
+                        <option value="mes">Este Mês</option>
+                        <option value="semana">Esta Semana</option>
+                        <option value="hoje">Hoje</option>
+                    </select>
+                    <select id="filter-funcionario" class="w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm text-sm">
+                        <option value="todos">Todos Funcionários</option>
+                        <!-- Populado via JS -->
+                    </select>
+                    <select id="filter-cargo" class="w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm text-sm">
+                        <option value="todos">Todos Cargos</option>
+                        <!-- Populado via JS -->
+                    </select>
+                    <select id="filter-cliente" class="w-full px-3 py-2 border border-stone-300 rounded-md shadow-sm text-sm">
+                        <option value="todos">Todos Clientes</option>
+                        <!-- Populado via JS -->
+                    </select>
+                </div>
+            </div>
+            
+            <div class="flex items-center justify-between mb-4">
+                <div id="pautas-nav" class="flex space-x-1 bg-white p-1 rounded-lg shadow-sm border">
+                    <button data-view="calendario" class="sub-nav-btn sub-nav-btn-active">📅 Calendário</button>
+                    <button data-view="lista" class="sub-nav-btn">📋 Lista Geral</button>
+                </div>
+            </div>
+            <div id="pautas-content">
+                <!-- Conteúdo Pautas (Calendário/Lista) renderizado aqui -->
+            </div>
+        </div>
+        
+        <!-- VIEW: ADMIN -->
+        <div id="main-view-admin" class="hidden">
+            <div class="flex items-center justify-between mb-4">
+                <div id="admin-nav" class="flex space-x-1 bg-white p-1 rounded-lg shadow-sm border">
+                    <button data-view="funcionarios" class="sub-nav-btn sub-nav-btn-active">👥 Funcionários</button>
+                    <button data-view="cargos" class="sub-nav-btn">🏷️ Cargos</button>
+                    <button data-view="clientes" class="sub-nav-btn">🏢 Clientes</button>
+                </div>
+            </div>
+            <div id="admin-content">
+                <!-- Conteúdo Admin (Tabelas) renderizado aqui -->
+            </div>
+        </div>
+    
+    </main>
+    
+    <!-- Footer com User ID -->
+    <footer class="text-center text-xs text-stone-500 p-4">
+        <p id="user-id-display">Conectando ao Firebase...</p>
+    </footer>
+
+    <!-- Modal Principal -->
+    <div id="modal" class="hidden fixed inset-0 bg-black bg-opacity-50 z-40 flex items-center justify-center p-4">
+        <div class="bg-white rounded-lg shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-center p-4 border-b">
+                <h3 id="modal-title" class="text-lg font-semibold text-stone-800"></h3>
+                <button id="btn-modal-close" class="text-stone-500 hover:text-stone-800 text-2xl">&times;</button>
+            </div>
+            <div id="modal-content" class="p-6 overflow-y-auto relative">
+                <!-- Formulário renderizado aqui -->
+                <div id="modal-loading" class="hidden absolute inset-0 bg-white bg-opacity-75 flex items-center justify-center">
+                    <span class="text-blue-600">Carregando...</span>
+                </div>
+            </div>
+            <div class="flex justify-end space-x-3 p-4 bg-[var(--color-bg-alt)] border-t rounded-b-lg">
+                <button id="btn-modal-cancel" class="px-4 py-2 bg-white border border-stone-300 rounded-md text-sm font-medium text-stone-700 hover:bg-stone-50">Cancelar</button>
+                <button id="btn-modal-save" class="px-4 py-2 bg-[var(--color-accent)] border border-transparent rounded-md text-sm font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-accent-dark)]">Salvar</button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Modal de Confirmação de Exclusão -->
+    <div id="confirm-delete-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-lg shadow-2xl w-full max-w-md">
+            <div class="p-6">
+                <h3 class="text-lg font-medium text-stone-900">Confirmar Exclusão</h3>
+                <p class="mt-2 text-sm text-stone-600">Você tem certeza que deseja excluir este item? Esta ação não pode ser desfeita.</p>
+            </div>
+            <div class="flex justify-end space-x-3 p-4 bg-stone-50 rounded-b-lg">
+                <button id="btn-cancel-delete" class="px-4 py-2 bg-white border border-stone-300 rounded-md text-sm font-medium text-stone-700 hover:bg-stone-50">Cancelar</button>
+                <button id="btn-confirm-delete" class="px-4 py-2 bg-red-600 border border-transparent rounded-md text-sm font-medium text-white hover:bg-red-700">Excluir</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast de Notificação -->
+    <div id="toast" class="hidden fixed bottom-4 right-4 max-w-xs text-white px-4 py-3 rounded-lg shadow-lg z-50">
+        <span id="toast-message"></span>
+    </div>
+
+</body>
+</html>
